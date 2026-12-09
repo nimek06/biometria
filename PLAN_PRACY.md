@@ -1,187 +1,155 @@
-# Plan pracy zespołu — symulator szumu decyzyjnego
+# Plan pracy zespołu — symulator ataku 1-bitowego i obrony szumem decyzyjnym
+
+Na podstawie pliku *Plan projektu – Symulator ataku 1-bitowego i obrony szumem
+decyzyjnym* oraz artykułu „Reconstructing Protected Biometric Templates from
+Binary Authentication Results” (Rahimi i in., 2025) i jego kontynuacji
+(arXiv:2610.25118, 2026).
 
 ## 1. Cel i zakres
 
-Zbudować w Pythonie powtarzalną, lokalną demonstrację tego, jak losowe
-zaburzanie progu wpływa na decyzje **syntetycznego** systemu weryfikacji.
-Projekt ma pokazać kompromis pomiędzy stabilnością decyzji a odsetkiem
-błędnych odrzuceń i akceptacji oraz przygotować czytelne wykresy do prezentacji.
+Odtworzyć w kontrolowanym, lokalnym środowisku symulacyjnym mechanizm
+1-bitowego ataku rekonstrukcyjnego na chroniony szablon biometryczny,
+zwizualizować jego geometrię, przetestować obronę szumem decyzyjnym (T + ε)
+oraz zbadać dwa usprawnienia ataku (wiedza a priori / PCA oraz aproksymacja
+LSQ).
 
-Eksperymenty korzystają wyłącznie z danych wygenerowanych przez zespół. Nie
-łączą się z usługami uwierzytelniania, nie używają prawdziwych szablonów ani
-embeddingów biometrycznych i nie implementują metod odtwarzania ukrytych
-szablonów z odpowiedzi systemu. Warianty PCA można wykorzystać wyłącznie do
-opisu syntetycznych danych populacji, nie do kierowania rekonstrukcją.
+Warstwa szyfrowania (FHE) jest zastąpiona lekką **wyrocznią** zwracającą
+wyłącznie `True`/`False` na podstawie odległości od ukrytego szablonu `f`.
+Eksperymenty działają wyłącznie na danych **syntetycznych** generowanych przez
+zespół. Projekt nie łączy się z żadnym systemem uwierzytelniania, nie pobiera
+prawdziwych szablonów ani embeddingów i służy celom dydaktycznym — odtworzeniu
+opublikowanego ataku na własnej, syntetycznej wyroczni.
+
+### Moduły (za PDF)
+
+1. **Moduł 1** — wizualizacja 2D geometrii ataku.
+2. **Moduł 2** — symulacja 512D i punkt odniesienia (uśrednianie).
+3. **Moduł 3** — obrona szumem decyzyjnym (T + ε) i metryki FRR/FMR.
+4. **Moduł 4** — usprawnienie 1: wiedza a priori (PCA).
+5. **Moduł 5** — usprawnienie 2: aproksymacja LSQ (`lstsq`).
+6. **Moduł 6** — wykresy wynikowe i opcjonalny panel.
 
 ## 2. Podział odpowiedzialności
 
-Każda osoba odpowiada za swój moduł, testy i krótką notatkę z wynikami. Zmiany
-integrujemy przez pull request lub wzajemny przegląd kodu.
+Każda osoba odpowiada za swoje moduły, testy i krótką notatkę z wynikami.
+Zmiany integrujemy przez pull request z przeglądem co najmniej jednej innej
+osoby.
 
-| Osoba | Główna odpowiedzialność | Pliki / rezultaty |
-|---|---|---|
-| **Osoba A — model i dane** | Konfiguracja, syntetyczny model decyzji, generator populacji i próbek autentycznych/impostorów. | `config.py`, `oracle.py`, `data.py`, testy modelu i generatora |
-| **Osoba B — eksperymenty i metryki** | Plan eksperymentów, powtarzalne uruchomienia dla poziomów szumu, obliczanie FAR/FRR oraz podsumowań. | `experiments.py`, `metrics.py`, testy metryk, wyniki CSV/JSON |
-| **Osoba C — wizualizacja i prezentacja** | Wykresy, opcjonalny panel, README i materiały do demonstracji. | `visualization.py`, `app.py`, `reports/`, instrukcja uruchomienia |
+| Osoba | Główna odpowiedzialność | Moduły | Pliki / rezultaty |
+|---|---|---|---|
+| **Osoba A — wyrocznia, atak bazowy, geometria 2D** | Konfiguracja, wyrocznia progowa z szumem, rdzeń ataku binarnego (bisekcja + układ liniowy), wizualizacja 2D. | 1 | `config.py`, `oracle.py`, `attacks.py` (rdzeń), część `visualization.py`, testy wyroczni i ataku |
+| **Osoba B — dane 512D, metoda bazowa, obrona i metryki** | Generator populacji z anizotropią, metoda uśredniania, metryki (błąd, zapytania, FRR/FMR), eksperyment obrony szumem. | 2, 3 | `data.py`, `metrics.py`, część `experiments.py`, testy metryk, wyniki CSV/JSON |
+| **Osoba C — usprawnienia, wykresy, panel** | PCA i LSQ, wykresy wynikowe 2–4, panel Streamlit, README i prezentacja. | 4, 5, 6 | rozszerzenie `attacks.py`, `visualization.py`, `app.py`, `reports/`, README |
 
-**Wspólne:** uzgodnienie definicji metryk i formatu danych przed implementacją,
+**Wspólne:** uzgodnienie interfejsów i definicji metryk przed implementacją,
 przegląd zmian, uruchomienie testów oraz przygotowanie prezentacji.
 
-## 3. Etapy realizacji
+## 3. Szczegółowy zakres osób
 
-### Etap 0 — Ustalenie zakresu i wspólnego interfejsu
+### Osoba A — wyrocznia, atak bazowy i geometria 2D (Moduł 1)
 
-**Wszyscy**
+- `BiometricOracle`: przechowuje ukryty szablon `f` i próg `T`, zlicza wszystkie
+  zapytania (`query_count`), udostępnia `verify(q)`:
+  - bez obrony: `‖f − q‖₂ ≤ T`;
+  - z obroną: losuje ε ~ N(0, σ²) i sprawdza `‖f − q‖₂ ≤ T + ε`.
+  - Opcjonalnie wariant cosinusowy na sferze jednostkowej.
+- Rozbudowa `ExperimentConfig`: liczba kroków bisekcji (domyślnie 20), wybór
+  miary odległości, poziom szumu, seed.
+- Atak bazowy (Algorithm 2): start z punktu `c` wewnątrz obszaru TAK, losowy
+  kierunek jednostkowy, bisekcja do punktu brzegowego `q_i`, zebranie d+1
+  punktów, odjęcie równań sfer (skrócenie `‖f‖²` i `T²`), `np.linalg.solve`.
+- **Wykres 1 (geometria 2D):** okrąg o promieniu T, promienie strzałów
+  bisekcji, punkty brzegowe, nałożenie `f̂` na `f`; osobno wariant bez szumu i
+  „rozjechany” z szumem ε.
+- **Testy:** zachowanie wyroczni przy σ=0, poprawność `query_count`,
+  rekonstrukcja w 2D i 512D bez szumu z błędem bliskim 0, walidacja parametrów.
+- **Literatura:** opis modelu weryfikacji, pseudokody z arXiv:2610.25118
+  (Algorithm 1 i 2).
 
-- Potwierdzić, że eksperyment jest lokalny i używa wyłącznie danych syntetycznych.
-- Uzgodnić format wektora, odległość, interpretację progu oraz nazwy metryk.
-- Ustalić interfejs funkcji/modułów i format zapisywanych wyników, zanim prace
-  się rozdzielą.
-- Przyjąć stałe ziarna generatorów losowych, aby wyniki dało się odtworzyć.
+### Osoba B — dane 512D, metoda bazowa, obrona i metryki (Moduły 2 i 3)
 
-**Do zebrania / decyzje**
+- Generator populacji: ~1000 wektorów 512D z silnie nierównomierną kowariancją
+  (ok. 95% wariancji w pierwszych 40–60 wymiarach), znormalizowanych na
+  hipersferze jednostkowej. Próbki autentyczne (mały rozrzut wokół `f`) oraz
+  impostorzy. Zapis do `data/generated/` (nie wersjonowane).
+- Metoda odniesienia (Algorithm 1): naiwne uśrednianie zaakceptowanych próbek.
+- Metryki: błąd rekonstrukcji `‖f − f̂‖₂`, liczba zapytań do wyroczni,
+  skuteczność przejścia (czy `f̂` wpada w kulę T), FRR i FMR; kalibracja progu
+  T dla ustalonego FMR (np. 1% / 0,1%).
+- Eksperyment obrony: siatka σ od 0 do ok. 0,2·T; dla każdego σ pomiar błędu
+  ataku, odsetka udanych włamań oraz krzywych FRR/FMR. Wyniki w formacie
+  tabelarycznym z zapisaną konfiguracją i seedem (`reports/`).
+- **Testy:** metryki na małych, ręcznie sprawdzalnych przykładach;
+  odtwarzalność wyników z zapisanej konfiguracji.
+- **Literatura:** definicje FAR/FMR i FRR ze źródłem, sposób raportowania
+  mianowników.
 
-- Definicja wyniku „autentyczny” i „impostor” w modelu syntetycznym.
-- Wybrana miara odległości i sposób kalibracji progu dla danych syntetycznych.
-- Zakres wymiarów i liczebności próbek, które komputer zespołu obsłuży szybko.
-- Lista poziomów szumu, zapisana jako wartości względem progu.
-- Jednoznaczne definicje FAR/FMR i FRR oraz sposób raportowania mianowników.
+### Osoba C — usprawnienia, wykresy i panel (Moduły 4, 5, 6)
 
-**Rezultat:** krótka specyfikacja interfejsów i założeń w opisie PR lub README.
-
-### Etap 1 — Przegląd źródeł i definicji
-
-**Osoba A:** opis modelu weryfikacji i generowania danych syntetycznych.  
-**Osoba B:** definicje FAR/FMR, FRR, kalibracji progu i porównania wyników.  
-**Osoba C:** wymagania dotyczące wykresów, narracji i demonstracji.
-
-**Materiały do zebrania**
-
-- Artykuł bazowy wskazany w PDF oraz materiały uzupełniające potrzebne do
-  poprawnego opisu problemu.
-- Wiarygodne źródło definicji FAR/FMR i FRR.
-- Krótki słownik pojęć: próg, szum, próbka autentyczna, impostor, FAR/FMR, FRR.
-- Informacja, które parametry z literatury są tylko kontekstem, a które są
-  rzeczywiście badane w naszej symulacji.
-
-Nie kopiować cudzych implementacji ani danych bez sprawdzenia licencji i
-warunków użycia. Do głównego eksperymentu nie pobierać zdjęć ani embeddingów.
-
-**Rezultat:** bibliografia i jednostronicowy opis założeń do prezentacji.
-
-### Etap 2 — Syntetyczny model i testy
-
-**Osoba A**
-
-- Uzupełnić konfigurację, generator danych i lokalny model decyzji.
-- Dodać tryb bez szumu i z losowym szumem progu.
-- Umożliwić ustawienie ziarna losowego dla odtwarzalnych testów.
-- Walidować wejście (wymiar, próg, poziom szumu) i zgłaszać błędne parametry.
-- Dodać testy przypadków brzegowych oraz zachowania dla zerowego szumu.
-
-**Rezultat:** model działa niezależnie od interfejsu i ma testy jednostkowe.
-
-### Etap 3 — Eksperymenty i metryki
-
-**Osoba B**
-
-- Uzgodnić z Osobą A kontrakt wejścia/wyjścia i nie duplikować logiki modelu.
-- Uruchamiać syntetyczne próby dla ustalonych poziomów szumu i progu.
-- Mierzyć liczbę prób, błędne odrzucenia próbek autentycznych oraz błędne
-  akceptacje próbek impostorów.
-- Zapisywać wyniki w tabelarycznym formacie wraz z konfiguracją i seedem.
-- Dodać testy dla małych, ręcznie sprawdzalnych przykładów metryk.
-
-**Rezultat:** powtarzalne wyniki, które można niezależnie przeliczyć z tabeli.
-
-### Etap 4 — Wykresy i demonstracja
-
-**Osoba C**
-
-- Przygotować wykres FAR/FMR i FRR w funkcji poziomu szumu.
-- Dodać prostą wizualizację 2D wyłącznie dla ilustracji stochastycznych decyzji
-  i progu; bez przedstawiania lub wyznaczania rekonstruowanego szablonu.
-- Opisać osie, jednostki, liczebność prób, seed oraz zakres niepewności, jeśli
-  jest raportowany.
-- Opcjonalnie dodać panel Streamlit do zmiany parametrów symulacji.
-- Upewnić się, że brak opcjonalnych zależności daje jasny komunikat.
-
-**Rezultat:** wykresy zapisane w `reports/` i działająca demonstracja lub
-statyczny zestaw wykresów.
-
-### Etap 5 — Integracja, przegląd i odbiór
-
-**Wszyscy**
-
-- Uruchomić instalację projektu w świeżym środowisku zgodnie z README.
-- Uruchomić testy i sprawdzić, czy skrypty zapisują wyniki w ustalonym miejscu.
-- Sprawdzić zgodność tabel i wykresów z definicjami metryk.
-- Sprawdzić, czy wyniki mają zapisane parametry i ziarno losowe.
-- Usunąć z repozytorium lokalne dane, cache i pliki środowiska wirtualnego.
-- Przygotować krótką prezentację: pytanie badawcze, model, wyniki, ograniczenia.
-
-**Kryteria ukończenia**
-
-- Projekt można zainstalować i uruchomić według instrukcji.
-- Testy przechodzą.
-- Co najmniej jeden zestaw wyników można odtworzyć na podstawie zapisanej
-  konfiguracji.
-- Wykresy mają podpisane osie, jednostki i opisują dane syntetyczne.
-- README jasno podaje zakres, ograniczenia i sposób uruchomienia.
+- **Usprawnienie 1 (PCA):** dopasowanie PCA do publicznego zbioru tła (z
+  pominięciem ofiary), średnia μ i m głównych składowych P (m ∈ {32, 64, 128});
+  bisekcja w podprzestrzeni P i rozwiązanie mniejszego układu m równań.
+- **Usprawnienie 2 (LSQ, `np.linalg.lstsq`):**
+  - wariant małego budżetu: rosnąca liczba punktów brzegowych (50, 100, 200,
+    400 — poniżej d+1) i sprawdzenie, przy jakiej liczbie zapytań `f̂`
+    przechodzi autoryzację;
+  - wariant anty-szumowy: przy włączonym σ zebranie nadmiarowych punktów
+    (800–1500) i rozwiązanie układu nadokreślonego, pokazujące, jak kontratak
+    niweluje obronę szumem.
+- **Wykresy wynikowe (2–4):**
+  2. porównanie dokładności 512D: uśrednianie vs atak bazowy vs PCA + LSQ (oś X:
+     liczba zapytań, oś Y: błąd w skali log);
+  3. skuteczność obrony szumem: błąd ataku oraz krzywe FRR/FMR w funkcji σ;
+  4. „wyścig zbrojeń”: nadokreślone LSQ vs zaszumiony próg.
+- Panel Streamlit (`app.py`) z suwakami (wymiar, kroki bisekcji, σ, liczba
+  składowych PCA, włączenie LSQ); jasny komunikat przy braku zależności `ui`.
+- Aktualizacja README: zakres, ograniczenia, sposób uruchomienia; materiały do
+  prezentacji.
 
 ## 4. Kolejność i zależności
 
-1. Etap 0 musi zakończyć się przed równoległą implementacją.
-2. Etap 1 można realizować równolegle z przygotowaniem wspólnego interfejsu.
-3. Etap 2 dostarcza model i dane wymagane przez Etap 3.
-4. Osoba C może wcześniej przygotować format wykresów, ale potrzebuje wyników
-   z Etapu 3 do ich finalizacji.
-5. Etap 5 zaczyna się po integracji wszystkich modułów.
+1. **Etap 0 (wszyscy, przed podziałem):** uzgodnić kontrakt interfejsów —
+   format wektora, miara odległości, interpretacja progu, nazwy metryk,
+   format zapisywanych wyników, stałe seedy generatorów.
+2. **Osoba A** dostarcza wyrocznię i atak bazowy — wymagane przez B i C.
+3. **Osoba B** dostarcza dane 512D i metryki — wymagane przez eksperymenty
+   obrony i przez wykresy Osoby C.
+4. **Osoba C** może wcześniej przygotować format wykresów i panelu, ale
+   finalizuje je po wynikach z Modułów 2–3 oraz usprawnieniach.
+5. **Etap końcowy (wszyscy):** integracja w świeżym środowisku wg README,
+   uruchomienie testów, zgodność tabel i wykresów z definicjami metryk,
+   usunięcie lokalnych danych i cache, przygotowanie prezentacji.
 
-## 5. Materiały i informacje do zebrania — checklista
+## 5. Checklista materiałów
 
-- [ ] PDF planu projektu i artykuł bazowy (pełny tekst, dane bibliograficzne).
+- [ ] PDF planu + artykuły bazowe (arXiv:2601.17620, arXiv:2610.25118) z
+      pseudokodami i parametrami (np. 20 kroków bisekcji, FMR 1% / 0,1%).
 - [ ] Definicje FAR/FMR i FRR ze źródłem.
-- [ ] Uzgodniona miara odległości, próg i metoda jego kalibracji na syntetycznych
-  danych.
-- [ ] Parametry generatora syntetycznych populacji i uzasadnienie ich wyboru.
-- [ ] Zakres poziomów szumu oraz liczba prób dla każdego punktu.
+- [ ] Uzgodniona miara odległości, próg i metoda jego kalibracji.
+- [ ] Parametry generatora populacji (wymiar, liczebność, anizotropia) i ich
+      uzasadnienie.
+- [ ] Zakres poziomów szumu σ oraz liczba prób na punkt.
 - [ ] Kontrakt modułów i format wyników.
-- [ ] Wymagania prezentacji: czas, liczba slajdów, wymagany format wykresów.
-- [ ] Informacje o licencjach dla ewentualnych zewnętrznych źródeł i bibliotek.
-- [ ] Krótki opis ograniczeń: dane syntetyczne nie pozwalają wnioskować o
-  skuteczności ani bezpieczeństwie rzeczywistego systemu.
+- [ ] Wymagania prezentacji: czas, liczba slajdów, format wykresów.
+- [ ] Licencje ewentualnych zewnętrznych źródeł i bibliotek.
+- [ ] Opis ograniczeń: dane syntetyczne nie pozwalają wnioskować o
+      skuteczności ani bezpieczeństwie rzeczywistego systemu.
 
-## 6. Obecna struktura repozytorium
+## 6. Kryteria ukończenia
 
-Plan wykorzystuje istniejące pliki:
-
-```text
-src/biometric_sim/
-├── attacks.py       # pozostaje niewykorzystanym szkieletem; bez implementacji
-│                   # rekonstrukcji szablonów
-├── config.py
-├── data.py
-├── experiments.py
-├── metrics.py
-├── oracle.py
-└── visualization.py
-tests/
-app.py
-reports/
-data/generated/
-```
-
-W razie potrzeby można przemianować `attacks.py` na `strategies.py`, jeśli
-zespół woli neutralną nazwę dla porównywanych wariantów modelu. Najpierw należy
-uzgodnić to wspólnie, żeby nie powodować niepotrzebnych konfliktów w pracy.
+- Projekt instaluje się i uruchamia według README; testy przechodzą.
+- Co najmniej jeden zestaw wyników można odtworzyć z zapisanej konfiguracji
+  i seeda.
+- Powstały 4 wykresy z PDF; osie, jednostki i liczebność prób są opisane,
+  dane oznaczone jako syntetyczne.
+- README jasno podaje zakres, ograniczenia i sposób uruchomienia.
 
 ## 7. Organizacja pracy zespołowej
 
-- Każde zadanie kończy się kodem lub konkretnym artefaktem oraz testem/przeglądem.
-- Przed rozpoczęciem implementacji uzgodnić nazwy parametrów i typy wyników.
+- Każde zadanie kończy się kodem/artefaktem oraz testem lub przeglądem.
+- Przed implementacją uzgodnić nazwy parametrów i typy wyników.
 - Jedna osoba scala zmiany po przeglądzie przez co najmniej jedną inną osobę.
 - Nie commitować danych osobowych, embeddingów, sekretów, środowisk wirtualnych
   ani wygenerowanych plików tymczasowych.
-- Jeśli wyniki różnią się między uruchomieniami, najpierw sprawdzić seed,
+- Przy rozbieżnych wynikach między uruchomieniami najpierw sprawdzić seed,
   konfigurację, liczebność próbek i definicję metryki.
