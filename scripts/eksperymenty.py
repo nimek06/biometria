@@ -7,7 +7,7 @@ from biometric_sim.oracle import BiometricOracle
 from biometric_sim.visualization import plot_geometry_2d
 
 
-def run_experiment(radius: float, noise_sigma: float, max_search_points: int = 5000) -> None:
+def run_experiment(radius: float, noise_sigma: float, max_tries: int = 10000) -> None:
     rng = np.random.default_rng()
     config = ExperimentConfig(
         dimension=2,
@@ -16,42 +16,55 @@ def run_experiment(radius: float, noise_sigma: float, max_search_points: int = 5
         bisection_steps=25,
     )
 
-    # Prawdziwy środek losowany w kwadracie [-2, 2] x [-2, 2]
+    # 1. Losujemy ukryty środek okręgu w kwadracie [-2, 2] x [-2, 2]
     true_center = rng.uniform(low=-2.0, high=2.0, size=2)
     oracle = BiometricOracle(true_center, config, rng=rng)
 
-    # Duża pula kandydatów w obszarze [-3, 3] x [-3, 3]
-    breaking_set = rng.uniform(low=-3.0, high=3.0, size=(max_search_points, 2))
+    # 2. Szukamy punktu startowego: strzelamy aż do PIERWSZEGO trafienia
+    checked_points = []
+    decisions = []
 
-    # Uruchamiamy atak (sam zużyje tyle punktów z breaking_set, ile trzeba do 1. trafienia)
+    for _ in range(max_tries):
+        candidate = rng.uniform(low=-3.0, high=3.0, size=2)
+        accepted = oracle.verify(candidate)
+
+        checked_points.append(candidate)
+        decisions.append(accepted)
+
+        if accepted:
+            break  # Mamy 1 trafiony punkt -> natychmiast przerywamy szukanie!
+    else:
+        raise RuntimeError(f"Nie udało się trafić w koło w {max_tries} próbach.")
+
+    points_array = np.array(checked_points, dtype=np.float64)
+    decisions_array = np.array(decisions, dtype=np.bool_)
+
+    # 3. Uruchamiamy atak, podając mu tylko ten JEDEN trafiony punkt (ostatni z listy)
     estimated_center, boundary_pts = algorithm2(
         oracle,
         config,
-        breaking_set,
+        points_array[-1:],
         rng=rng,
         return_boundary=True,
     )
 
+    # 4. Statystyki zapytań (teraz oracle.query_count nie ma żadnych nadmiarowych strzałów)
+    search_tries = len(checked_points)
     total_queries = oracle.query_count
-    bisection_queries = (config.dimension + 1) * config.bisection_steps
-    search_tries = total_queries - bisection_queries
     error = np.linalg.norm(true_center - estimated_center)
 
     print(
         f"Promień={radius:<5} | Szum={noise_sigma:<5} | "
-        f"Strzały do 1. trafienia: {search_tries:<4} | "
-        f"Wszystkie zapytania: {total_queries:<5} | Błąd środka: {error:.5f}"
+        f"Próby do 1. trafienia: {search_tries:<4} | "
+        f"Wszystkie zapytania: {total_queries:<4} | Błąd środka: {error:.5f}"
     )
 
-    # Rysujemy tylko próbkę 150 punktów z breaking_set, żeby nie zamazać wykresu tysiącami kropek
-    sample_points = breaking_set[:150]
-    decisions = np.array([oracle.verify(p) for p in sample_points], dtype=np.bool_)
-
+    # 5. Rysujemy wykres: wszystkie pudła (czerwone) + ten 1 trafiony (zielony)
     fig = plot_geometry_2d(
         center=true_center,
         radius=radius,
-        points=sample_points,
-        decisions=decisions,
+        points=points_array,
+        decisions=decisions_array,
         boundary_points=boundary_pts,
         estimate=estimated_center,
     )
@@ -62,9 +75,7 @@ def run_experiment(radius: float, noise_sigma: float, max_search_points: int = 5
 
 
 if __name__ == "__main__":
-    # Seria eksperymentów od dużego do bardzo małego koła
     for r in [1.5, 0.5, 0.15, 0.05]:
         run_experiment(radius=r, noise_sigma=0.0)
 
-    # Eksperyment z małym kołem i szumem
     run_experiment(radius=0.5, noise_sigma=0.05)
