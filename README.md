@@ -5,13 +5,56 @@ Wrocławskiej. Symulator służy do badania modelu weryfikacji progowej i szumu
 decyzyjnego. Całość działa lokalnie i wykorzystuje wyłącznie syntetyczne
 wektory NumPy.
 
+## Uruchamianie symulacji i eksperymentów
+
+### Wymagania
+- Python 3.10+
+- Zainstalowane biblioteki `numpy` oraz `matplotlib`
+
+### Szybki start (za pomocą `make`)
+
+1. Zainstaluj pakiet lokalnie (opcjonalnie):
+   ```bash
+   make install
+   ```
+
+2. Uruchom serię eksperymentów (testy różnych promieni okręgu oraz poziomu szumu):
+   ```bash
+   make experiment
+   ```
+
+3. Uruchom pojedyncze demo wizualizacji 2D:
+   ```bash
+   make demo
+   ```
+
+Wygenerowane wykresy zapisują się automatycznie w katalogu `reports/` (przed każdym uruchomieniem poprzednie pliki `.png` są czyszczone). Aby usunąć je ręcznie, użyj:
+```bash
+make clean
+```
+
+### Uruchamianie ręczne (bez `make` / Windows)
+
+Jeśli nie masz zainstalowanego narzędzia `make` (np. w Windows PowerShell), uruchom skrypt bezpośrednio:
+
+**Linux / macOS:**
+```bash
+PYTHONPATH=src python3 scripts/eksperymenty.py
+```
+
+**Windows (PowerShell):**
+```powershell
+$env:PYTHONPATH="src"; python scripts/eksperymenty.py
+```
+
 ## Stan realizacji
 
 | Etap | Status | Co jest gotowe |
 | --- | --- | --- |
 | 0 · Kontrakt techniczny | Zakończony | Format wektorów `float64`, interfejs wyroczni, zasady odtwarzalności i format raportów. [INTERFACES.md](INTERFACES.md) |
 | 1 · Konfiguracja i wyrocznia | Zakończony | Walidowana konfiguracja `ExperimentConfig` oraz `BiometricOracle` z decyzją `bool`, licznikiem poprawnych zapytań i opcjonalnym szumem. |
-| 2 · Geometria bazowa | Częściowo zrealizowany | Bisekcja jawnego wielomianu, punkty na hipersferze o znanym środku, rozwiązywanie jawnego układu liniowego i wyznaczanie przedziału przecięcia odcinka z hipersferą. |
+| 2 · Geometria bazowa | Zakończony | Bisekcja jawnego wielomianu, punkty na hipersferze o znanym środku, rozwiązywanie jawnego układu liniowego i wyznaczanie przedziału przecięcia odcinka z hipersferą. |
+| 3 · Atak i wizualizacja 2D | Zakończony | Implementacja `algorithm2` (odtwarzanie środka bisekcją i układem liniowym) oraz wizualizacja 2D (`plot_geometry_2d`, `plot_noise_comparison_2d`) wraz ze skryptami eksperymentalnymi. |
 
 Wyrocznia przechowuje kopię syntetycznego szablonu i akceptuje zapytanie,
 gdy odległość L2 jest mniejsza lub równa progowi. Dla dodatniego
@@ -21,10 +64,12 @@ poprawnym zapytaniu. Losuje ją z przekazanego generatora NumPy. Funkcja
 Obsługuje odcinek o końcach po przeciwnych stronach sfery lub z końcem na
 brzegu.
 
-`attacks.py` zawiera szkielet modułu strategii porównawczych. Moduły
-generowania populacji, metryk, eksperymentów i wykresów oraz panel Streamlit
-są na etapie szkieletów. Plan obejmuje pomiary FRR/FMR przy różnych poziomach
-szumu oraz zapis wyników do CSV i JSON. [PLAN_PRACY.md](PLAN_PRACY.md)
+Moduł `attacks.py` udostępnia funkcję `algorithm2` odtwarzającą ukryty wzorzec
+na podstawie jednego punktu startowego, bisekcji na granicy obszaru akceptacji
+oraz rozwiązania układu liniowego. Moduły generowania populacji, metryk,
+zbiorczych eksperymentów oraz panel Streamlit pozostają na etapie szkieletów.
+Plan obejmuje pomiary FRR/FMR przy różnych poziomach szumu oraz zapis wyników
+do CSV i JSON. [PLAN_PRACY.md](PLAN_PRACY.md)
 
 ## Konfiguracja
 
@@ -43,9 +88,12 @@ szumu oraz zapis wyników do CSV i JSON. [PLAN_PRACY.md](PLAN_PRACY.md)
 ├── data/
 │   └── generated/         # miejsce na lokalne dane syntetyczne
 ├── reports/               # miejsce na lokalne wykresy i wyniki
+├── scripts/
+│   ├── eksperymenty.py    # seria eksperymentów 2D (różne promienie i szum)
+│   └── run_demo.py        # podstawowe demo wizualizacji ataku 2D
 ├── src/
 │   └── biometric_sim/
-│       ├── attacks.py     # szkielet strategii porównawczych
+│       ├── attacks.py     # rekonstrukcja wzorca (algorithm2)
 │       ├── config.py      # konfiguracja eksperymentów
 │       ├── data.py        # szkielet generatora populacji
 │       ├── experiments.py # szkielet uruchamiania serii eksperymentów
@@ -53,9 +101,10 @@ szumu oraz zapis wyników do CSV i JSON. [PLAN_PRACY.md](PLAN_PRACY.md)
 │       ├── metrics.py     # szkielet obliczania metryk
 │       ├── numerics.py    # bisekcja, punkty na hipersferze i układy liniowe
 │       ├── oracle.py      # symulowana wyrocznia progowa
-│       └── visualization.py # szkielet wizualizacji
+│       └── visualization.py # wizualizacja geometrii 2D i wpływu szumu
 ├── tests/
 ├── app.py                 # szkielet opcjonalnego panelu Streamlit
+├── Makefile               # skróty do uruchamiania eksperymentów i czyszczenia
 └── pyproject.toml
 ```
 
