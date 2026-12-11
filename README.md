@@ -1,35 +1,31 @@
-# Symulator szumu decyzyjnego w biometrii
+# Symulator ataku 1-bitowego i obrony szumem decyzyjnym w biometrii
 
-Szkielet projektu badawczego opisanego w pliku PDF. Docelowo pozwoli porównywać
-zachowanie syntetycznej wyroczni progowej przy różnych poziomach szumu oraz
-przygotowywać metryki i wykresy do eksperymentów.
+Lokalny symulator badawczy oparty na pracy *„Reconstructing Protected Biometric Templates from Binary Authentication Results”* (Rahimi i in., 2025) oraz jej kontynuacji (`arXiv:2610.25118`, 2026).
 
-## Zakres
+## Zakres i ograniczenia
 
-- Eksperymenty działają lokalnie na danych syntetycznych.
-- Projekt nie łączy się z systemami uwierzytelniania i nie pobiera prawdziwych
-  embeddingów ani danych biometrycznych.
-- Moduły są na razie szkieletem — algorytmy i eksperymenty należy uzupełnić
-  osobno, zgodnie z wymaganiami projektu.
+- **Wyłącznie dane syntetyczne:** wszystkie wektory populacji, próbki autentyczne i impostorzy są generowane lokalnie w NumPy z kontrolowaną anizotropią na hipersferze jednostkowej.
+- **Brak integracji z rzeczywistymi systemami:** projekt nie łączy się z żadnym systemem uwierzytelniania i nie przetwarza prawdziwych szablonów ani embeddingów biometrycznych.
+- **Ograniczenie interpretacji:** wyniki na danych syntetycznych służą celom dydaktycznym i porównawczym — nie pozwalają bezpośrednio wnioskować o bezpieczeństwie ani skuteczności konkretnego produkcyjnego systemu biometrycznego.
 
-## Struktura
+## Struktura projektu
 
 ```text
 .
 ├── data/
-│   └── generated/         # lokalne dane syntetyczne (nie są wersjonowane)
-├── reports/               # miejsce na wykresy i wyniki eksperymentów
+│   └── generated/         # lokalne dane syntetyczne (.npz, nie wersjonowane)
+├── reports/               # wykresy PNG oraz tabele CSV/JSON z konfiguracją i seedem
 ├── src/
 │   └── biometric_sim/
-│       ├── attacks.py     # interfejsy strategii porównawczych
-│       ├── config.py      # konfiguracja eksperymentów
-│       ├── data.py        # generowanie syntetycznych wektorów
-│       ├── experiments.py # uruchamianie serii eksperymentów
-│       ├── metrics.py     # metryki jakości i użyteczności
-│       ├── oracle.py      # symulowana wyrocznia progowa
-│       └── visualization.py
-├── tests/
-├── app.py                 # opcjonalny panel Streamlit
+│       ├── attacks.py     # Alg. 1 (uśrednianie), Alg. 2 (bisekcja+solve), PCA, LSQ
+│       ├── config.py      # konfiguracja ExperimentConfig (serializowalna)
+│       ├── data.py        # generator anizotropowej populacji 512D i próbek
+│       ├── experiments.py # orkiestracja eksperymentów (Moduły 1–5) i eksport CSV/JSON
+│       ├── metrics.py     # błąd rekonstrukcji, FRR/FMR (ISO/IEC 19795-1), kalibracja T
+│       ├── oracle.py      # lokalna wyrocznia progowa BiometricOracle (T + ε)
+│       └── visualization.py # generowanie 4 wykresów wynikowych
+├── tests/                 # testy jednostkowe konfiguracji, wyroczni, ataków i metryk
+├── app.py                 # opcjonalny panel interaktywny Streamlit
 └── pyproject.toml
 ```
 
@@ -44,16 +40,27 @@ python -m pip install -e ".[dev,ui]"
 pytest
 ```
 
-Dodatek `ui` instaluje opcjonalny Streamlit. Główne zależności naukowe to NumPy,
-SciPy, Matplotlib i scikit-learn.
+Dodatek `ui` jest opcjonalny i instaluje Streamlit. Bez niego wszystkie moduły eksperymentalne i wykresy działają w czystym `numpy` + `matplotlib`.
 
-## Kolejność prac
+## Uruchomienie eksperymentów i wykresów
 
-1. Uzupełnić symulowaną wyrocznię oraz konfigurację szumu.
-2. Dodać eksperymenty i wizualizację geometrii w 2D.
-3. Przygotować syntetyczne dane 512D oraz metryki.
-4. Porównać warianty eksperymentu z użyciem PCA i aproksymacji LSQ.
-5. Wygenerować wykresy wynikowe; opcjonalnie rozbudować `app.py`.
+Aby wygenerować wszystkie 4 wykresy (`chart1_geometry_2d.png` – `chart4_arms_race_lsq.png`) oraz pliki tabelaryczne CSV/JSON w katalogu `reports/`:
 
-Wyniki należy zapisywać w `reports/`, a wygenerowane lokalnie dane — w
-`data/generated/`.
+```bash
+PYTHONPATH=src python -m biometric_sim.experiments
+```
+
+Aby uruchomić opcjonalny panel interaktywny (po instalacji dodatku `ui`):
+
+```bash
+streamlit run app.py
+```
+
+## Zaimplementowane moduły
+
+1. **Moduł 1 — Geometria 2D:** `BiometricOracle` (z szumem $T + \varepsilon$ i licznikiem `query_count`), atak bazowy (Algorithm 2) oraz Wykres 1 (bez szumu vs z szumem).
+2. **Moduł 2 — Symulacja 512D i punkt odniesienia:** generator 1000 wektorów 512D (ok. 95% wariancji w pierwszych 50 wymiarach, normalizacja na hipersferę) oraz naiwne uśrednianie (Algorithm 1).
+3. **Moduł 3 — Obrona szumem decyzyjnym ($T + \varepsilon$) i FRR/FMR:** kalibracja progu $T$ pod zadany FMR (np. 1%) oraz sweep $\sigma \in [0, 0{,}2 \cdot T]$ z zapisem mianowników FRR/FMR i pełnej konfiguracji.
+4. **Moduł 4 — Wiedza a priori (PCA):** dopasowanie PCA na zbiorze tła (z pominięciem ofiary) i bisekcja w $m$-wymiarowej podprzestrzeni ($m \in \{32, 64, 128\}$).
+5. **Moduł 5 — Aproksymacja LSQ (`np.linalg.lstsq`):** wariant niskiego budżetu (poniżej $d + 1$) oraz wariant anty-szumowy (nadokreślony układ 700–1500 punktów).
+6. **Moduł 6 — Wykresy 1–4 i panel Streamlit:** wizualizacje w `reports/` oraz interaktywny `app.py`.
