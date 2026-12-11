@@ -88,6 +88,14 @@ def _draw_geometry_2d(
     # Estymata jest dostarczana z zewnątrz; moduł jej nie wyznacza.
     if estimate is not None:
         axes.scatter(*estimate, color="tab:orange", marker="D", zorder=3, label="Estymata środka")
+        axes.plot(
+            [center[0], estimate[0]],
+            [center[1], estimate[1]],
+            color="tab:purple",
+            linestyle="--",
+            zorder=2,
+            label="Odcinek błędu L2",
+        )
 
     # Jednostka na osi x ma tę samą długość co jednostka na osi y.
     axes.set_aspect("equal", adjustable="box")
@@ -125,8 +133,9 @@ def plot_geometry_2d(
     # Szersza figura mieści legendę z prawej strony. Constrained layout
     # automatycznie rozdziela miejsce między wykres, podpisy i legendę.
     figure = Figure(figsize=(10, 6), layout="constrained")
+    axes = figure.subplots()
     _draw_geometry_2d(
-        figure.subplots(),
+        axes,
         center,
         radius,
         points,
@@ -135,6 +144,7 @@ def plot_geometry_2d(
         boundary_points=boundary_points,
         estimate=estimate,
     )
+    axes.margins(0.08)
     # Zwracamy figurę; wywołujący decyduje o zapisie lub wyświetleniu.
     return figure
 

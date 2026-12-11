@@ -14,7 +14,8 @@ def algorithm2(
     breaking_set: np.ndarray,
     *,
     rng: np.random.Generator,
-) -> np.ndarray:
+    return_boundary: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
 
     # znalezienie akceptowanego punktu
     c = None
@@ -67,4 +68,6 @@ def algorithm2(
 
     solution = points[0] + solve_linear_system(matrix, rhs)
 
+    if return_boundary:
+        return solution, points
     return solution
