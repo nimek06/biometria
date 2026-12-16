@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from sklearn.decomposition import PCA
 
 from biometric_sim.config import ExperimentConfig
 from biometric_sim.numerics import (
@@ -169,6 +170,36 @@ def algorithm1_local_search(
     return running_mean
 
 
+def find_start_point(oracle: BiometricOracle, breaking_set: np.ndarray) -> np.ndarray:
+    """Zwróć pierwszy wektor z breaking_set zaakceptowany przez wyrocznię."""
+    for candidate in breaking_set:
+        if oracle.verify(candidate):
+            return candidate.copy()
+    raise ValueError("No accepted point in breaking_set")
+
+
+def collect_boundary_points(
+    oracle: BiometricOracle,
+    config: ExperimentConfig,
+    start: np.ndarray,
+    directions: np.ndarray,
+) -> np.ndarray:
+    """Znajdź bisekcją jeden punkt brzegowy na każdym kierunku."""
+    # Punkt odległy o 2T od start leży poza kulą, bo ||f - start|| <= T.
+    far_points = hypersphere_points(start, 2.0 * config.threshold, directions)
+    points = np.empty_like(far_points)
+    for index, outside in enumerate(far_points):
+        inside = start.copy()
+        for _ in range(config.bisection_steps):
+            q = (inside + outside) / 2.0
+            if oracle.verify(q):
+                inside = q
+            else:
+                outside = q
+        points[index] = (inside + outside) / 2.0
+    return points
+
+
 def algorithm2(
     oracle: BiometricOracle,
     config: ExperimentConfig,
@@ -177,58 +208,77 @@ def algorithm2(
     rng: np.random.Generator,
     return_boundary: bool = False,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+    """Algorithm 2: d+1 punktów brzegowych i układ d równań liniowych."""
+    c = find_start_point(oracle, breaking_set)
+    directions = rng.normal(size=(config.dimension + 1, config.dimension))
+    points = collect_boundary_points(oracle, config, c, directions)
 
-    # znalezienie akceptowanego punktu
-    c = None
-
-    for b in breaking_set:
-        if oracle.verify(b):
-            c = b.copy()
-            break
-
-    if c is None:
-        raise ValueError("No accepted point in breaking_set")
-
-    # inicjalizacja zbioru punktów
-    points = []
-
-    #  d+1 iteracji
-    for _ in range(config.dimension + 1):
-
-        # losowanie kierunku i wyznaczenie oi
-        directions = rng.normal(size=(1, config.dimension))
-
-        outside = hypersphere_points(
-            c,
-            2.0 * config.threshold,
-            directions,
-        )[0]
-
-        # 
-        inside = c.copy()
-
-        # bisekcja
-        for _ in range(config.bisection_steps):
-            q = (inside + outside) / 2.0
-
-            if oracle.verify(q):
-                inside = q
-            else:
-                outside = q
-
-        # zapis punktu granicznego
-        points.append((inside + outside) / 2.0)
-
-    #  konstrukcja i rozwiązanie układu
-    points = np.array(points, dtype=np.float64)
-
+    # Po odjęciu równania sfery dla points[0] skracają się ||f||² i T².
     offsets = points[1:] - points[0]
-
     matrix = 2.0 * offsets
     rhs = np.sum(offsets**2, axis=1)
-
     solution = points[0] + solve_linear_system(matrix, rhs)
 
     if return_boundary:
         return solution, points
     return solution
+
+
+def fit_pca_basis(background: np.ndarray, n_components: int) -> np.ndarray:
+    """Zwróć m głównych składowych zbioru tła jako wiersze macierzy (m, d)."""
+    background = _finite_array(background, "background")
+    if not 1 <= n_components <= min(background.shape):
+        raise ValueError("n_components must be between 1 and min(n, d)")
+    # Domyślny solver bywa losowy, a wyniki mają być odtwarzalne.
+    return PCA(n_components=n_components, svd_solver="full").fit(background).components_
+
+
+def fit_sphere_center(points: np.ndarray) -> np.ndarray:
+    """Wyznacz środek sfery z punktów brzegowych metodą najmniejszych kwadratów.
+
+    Od równań ||p_i - g||² = T² odejmujemy ich średnią, co usuwa ||g||² i T²:
+    2 (p_i - p_mean)·g = ||p_i||² - mean(||p||²).
+    Gdy punktów jest za mało, lstsq zwraca rozwiązanie o najmniejszej normie.
+    """
+    points = _finite_array(points, "points")
+    if points.ndim != 2 or len(points) < 2:
+        raise ValueError("points must have shape (n, d) with n >= 2")
+    squared_norms = np.sum(points**2, axis=1)
+    matrix = 2.0 * (points - points.mean(axis=0))
+    rhs = squared_norms - squared_norms.mean()
+    return np.linalg.lstsq(matrix, rhs, rcond=None)[0]
+
+
+def algorithm2_lstsq(
+    oracle: BiometricOracle,
+    config: ExperimentConfig,
+    breaking_set: np.ndarray,
+    *,
+    rng: np.random.Generator,
+    n_points: int | None = None,
+    basis: np.ndarray | None = None,
+) -> np.ndarray:
+    """Algorithm 2 z dowolną liczbą punktów brzegowych i opcjonalną bazą PCA.
+
+    Z bazą (m, d) atak szuka tylko w podprzestrzeni c + span(basis), więc układ
+    ma m niewiadomych zamiast d. Domyślnie punktów jest o jeden więcej niż
+    niewiadomych.
+    """
+    if basis is not None:
+        basis = _validate_probe_matrix(basis, config.dimension, "basis")
+    unknowns = config.dimension if basis is None else len(basis)
+    if n_points is None:
+        n_points = unknowns + 1
+    if n_points < 2:
+        raise ValueError("n_points must be at least 2")
+
+    c = find_start_point(oracle, breaking_set)
+    directions = rng.normal(size=(n_points, unknowns))
+    if basis is not None:
+        directions = directions @ basis
+
+    # Liczymy względem c, żeby przy małej liczbie punktów estymata została blisko c.
+    offsets = collect_boundary_points(oracle, config, c, directions) - c
+    if basis is None:
+        return c + fit_sphere_center(offsets)
+    return c + fit_sphere_center(offsets @ basis.T) @ basis

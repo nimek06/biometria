@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 import csv
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version as pkg_version
 import json
@@ -23,7 +23,13 @@ from typing import Any
 
 import numpy as np
 
-from biometric_sim.attacks import algorithm1, algorithm1_local_search, algorithm2
+from biometric_sim.attacks import (
+    algorithm1,
+    algorithm1_local_search,
+    algorithm2,
+    algorithm2_lstsq,
+    fit_pca_basis,
+)
 from biometric_sim.config import ExperimentConfig
 from biometric_sim.data import (
     PopulationConfig,
@@ -725,6 +731,267 @@ def run_baseline_comparison_experiment(
     )
 
 
+@dataclass(frozen=True)
+class ImprovementPopulation:
+    """Populacja i kalibracja progu w eksperymentach z PCA i LSQ."""
+
+    background_size: int = 1000
+    genuine_size: int = 50
+    effective_dim: int | None = None
+    explained_variance_ratio: float = 0.95
+    head_decay: float = 0.06
+    genuine_spread: float = 1.25
+    target_fmr: float | None = 0.01
+    calibration_impostor_size: int = 2000
+
+    def population_config(self, dimension: int) -> PopulationConfig:
+        return PopulationConfig(
+            dimension=dimension,
+            background_size=self.background_size,
+            genuine_size=self.genuine_size,
+            impostor_size=0,
+            genuine_spread=self.genuine_spread,
+            effective_dim=self.effective_dim,
+            explained_variance_ratio=self.explained_variance_ratio,
+            head_decay=self.head_decay,
+        )
+
+
+def _calibrate_config(
+    base: ExperimentConfig, population: ImprovementPopulation
+) -> tuple[ExperimentConfig, CalibrationResult | None]:
+    """Ustaw próg T na docelowy FMR; bez target_fmr zostaje próg z konfiguracji."""
+    if population.target_fmr is None:
+        return replace(base, noise_sigma=0.0), None
+    template, impostors = generate_calibration_impostors(
+        base.dimension,
+        population.calibration_impostor_size,
+        rng=make_calibration_rng(base.random_seed),
+        effective_dim=population.population_config(base.dimension).effective_dim,
+        explained_variance_ratio=population.explained_variance_ratio,
+        head_decay=population.head_decay,
+    )
+    calibration = calibrate_threshold(template, impostors, target_fmr=population.target_fmr)
+    return replace(base, threshold=calibration.threshold, noise_sigma=0.0), calibration
+
+
+def _attack_row(
+    config: ExperimentConfig,
+    template: np.ndarray,
+    estimate: np.ndarray | None,
+    *,
+    method: str,
+    query_count: int,
+    trial_index: int,
+    noise_index: int = 0,
+) -> dict[str, Any]:
+    row = _empty_row(
+        trial_index=trial_index,
+        noise_index=noise_index,
+        method=method,
+        dimension=config.dimension,
+        threshold=config.threshold,
+        noise_sigma=config.noise_sigma,
+    )
+    row["query_count"] = query_count
+    row["within_threshold"] = False
+    if estimate is not None:
+        metrics = compute_reconstruction_metrics(template, estimate, config.threshold)
+        row["reconstruction_error_l2"] = metrics["reconstruction_error_l2"]
+        row["within_threshold"] = metrics["within_threshold"]
+    return row
+
+
+def _run_lstsq_attack(
+    config: ExperimentConfig,
+    population: SyntheticPopulation,
+    *,
+    method: str,
+    method_index: int,
+    trial_index: int,
+    noise_index: int = 0,
+    n_points: int | None = None,
+    basis: np.ndarray | None = None,
+) -> dict[str, Any]:
+    oracle_rng, attack_rng = make_attack_rngs(
+        config.random_seed, trial_index, noise_index, method_index
+    )
+    oracle = BiometricOracle(population.template, config, rng=oracle_rng)
+    try:
+        estimate = algorithm2_lstsq(
+            oracle, config, population.genuine, rng=attack_rng, n_points=n_points, basis=basis
+        )
+    except ValueError:  # wyrocznia odrzuciła wszystkie próbki startowe
+        estimate = None
+    return _attack_row(
+        config,
+        population.template,
+        estimate,
+        method=method,
+        query_count=oracle.query_count,
+        trial_index=trial_index,
+        noise_index=noise_index,
+    )
+
+
+def run_query_efficiency_experiment(
+    *,
+    base_config: ExperimentConfig | None = None,
+    population: ImprovementPopulation | None = None,
+    trial_count: int = 3,
+    lstsq_points: Sequence[int] = (50, 100, 200, 400),
+    pca_components: Sequence[int] = (16, 32, 64, 128),
+    algorithm1_budgets: Sequence[int] = (500, 1000, 2500, 5000, 10260),
+    run_id: str | None = None,
+) -> ExperimentRun:
+    """Porównaj bez szumu błąd i liczbę zapytań Algorithm 1, Algorithm 2, LSQ i PCA."""
+    base = base_config or ExperimentConfig()
+    population = population or ImprovementPopulation()
+    config, calibration = _calibrate_config(base, population)
+    pop_cfg = population.population_config(config.dimension)
+    budgets = sorted(set(algorithm1_budgets))
+
+    rows: list[dict[str, Any]] = []
+    for trial_index in range(trial_count):
+        pop = generate_population(pop_cfg, rng=make_data_rng(config.random_seed, trial_index))
+
+        oracle_rng, attack_rng = make_attack_rngs(config.random_seed, trial_index, 0, 0)
+        _, history = algorithm1_local_search(
+            BiometricOracle(pop.template, config, rng=oracle_rng),
+            config,
+            pop.genuine,
+            rng=attack_rng,
+            query_budget=budgets[-1],
+            snapshot_queries=tuple(budgets),
+        )
+        for snapshot in history:
+            queries = int(snapshot["query_count"])
+            rows.append(
+                _attack_row(
+                    config,
+                    pop.template,
+                    snapshot["estimate"],
+                    method=f"algorithm1_q{queries}",
+                    query_count=queries,
+                    trial_index=trial_index,
+                )
+            )
+
+        oracle_rng, attack_rng = make_attack_rngs(config.random_seed, trial_index, 0, 1)
+        oracle = BiometricOracle(pop.template, config, rng=oracle_rng)
+        estimate = algorithm2(oracle, config, pop.genuine, rng=attack_rng)
+        rows.append(
+            _attack_row(
+                config,
+                pop.template,
+                estimate,
+                method="algorithm2",
+                query_count=oracle.query_count,
+                trial_index=trial_index,
+            )
+        )
+
+        variants = [(f"lstsq_n{n}", n, None) for n in lstsq_points]
+        variants += [
+            (f"pca_m{m}_n{m + 1}", m + 1, fit_pca_basis(pop.background, m)) for m in pca_components
+        ]
+        for method_index, (method, n_points, basis) in enumerate(variants, start=2):
+            rows.append(
+                _run_lstsq_attack(
+                    config,
+                    pop,
+                    method=method,
+                    method_index=method_index,
+                    trial_index=trial_index,
+                    n_points=n_points,
+                    basis=basis,
+                )
+            )
+
+    return ExperimentRun(
+        scenario=f"query_efficiency_{config.dimension}d",
+        run_id=run_id or _default_run_id("query_efficiency"),
+        config=config,
+        noise_sigmas=[0.0],
+        trial_count=trial_count,
+        scenario_params={
+            **asdict(population),
+            "calibration_result": calibration.to_dict() if calibration else None,
+            "base_threshold_before_calibration": base.threshold,
+            "lstsq_points": list(lstsq_points),
+            "pca_components": list(pca_components),
+            "algorithm1_budgets": budgets,
+        },
+        versions=collect_library_versions(),
+        rows=rows,
+    )
+
+
+def run_lsq_noise_experiment(
+    *,
+    base_config: ExperimentConfig | None = None,
+    population: ImprovementPopulation | None = None,
+    trial_count: int = 3,
+    noise_ratios: Sequence[float] = (0.0, 0.05, 0.1, 0.2),
+    point_counts: Sequence[int] | None = None,
+    pca_components: int = 64,
+    pca_point_counts: Sequence[int] | None = None,
+    run_id: str | None = None,
+) -> ExperimentRun:
+    """Zmierz, jak dodatkowe punkty brzegowe zmniejszają błąd przy szumie sigma = ratio * T.
+
+    Domyślne liczby punktów to wielokrotności d+1 (cała przestrzeń) i m+1 (PCA).
+    """
+    base = base_config or ExperimentConfig()
+    population = population or ImprovementPopulation()
+    config, calibration = _calibrate_config(base, population)
+    pop_cfg = population.population_config(config.dimension)
+    m = pca_components
+    point_counts = point_counts or [k * (config.dimension + 1) for k in (1, 2, 3)]
+    pca_point_counts = pca_point_counts or [k * (m + 1) for k in (1, 3, 8)]
+    noise_sigmas = [ratio * config.threshold for ratio in noise_ratios]
+
+    rows: list[dict[str, Any]] = []
+    for trial_index in range(trial_count):
+        pop = generate_population(pop_cfg, rng=make_data_rng(config.random_seed, trial_index))
+        basis = fit_pca_basis(pop.background, m)
+        variants = [(f"lstsq_n{n}", n, None) for n in point_counts]
+        variants += [(f"pca_m{m}_n{n}", n, basis) for n in pca_point_counts]
+        for noise_index, sigma in enumerate(noise_sigmas):
+            for method_index, (method, n_points, method_basis) in enumerate(variants):
+                rows.append(
+                    _run_lstsq_attack(
+                        replace(config, noise_sigma=sigma),
+                        pop,
+                        method=method,
+                        method_index=method_index,
+                        trial_index=trial_index,
+                        noise_index=noise_index,
+                        n_points=n_points,
+                        basis=method_basis,
+                    )
+                )
+
+    return ExperimentRun(
+        scenario=f"lsq_noise_{config.dimension}d",
+        run_id=run_id or _default_run_id("lsq_noise"),
+        config=config,
+        noise_sigmas=noise_sigmas,
+        trial_count=trial_count,
+        scenario_params={
+            **asdict(population),
+            "calibration_result": calibration.to_dict() if calibration else None,
+            "base_threshold_before_calibration": base.threshold,
+            "noise_ratios": list(noise_ratios),
+            "point_counts": list(point_counts),
+            "pca_components": m,
+            "pca_point_counts": list(pca_point_counts),
+        },
+        versions=collect_library_versions(),
+        rows=rows,
+    )
+
+
 def _format_csv_value(column: str, value: Any) -> str:
     if value is None:
         return ""
@@ -875,6 +1142,31 @@ def reproduce_experiment(run_dir: str | Path) -> ExperimentRun:
             genuine_spread=float(params["genuine_spread"]),
             target_fmr=params.get("target_fmr"),
             calibration_impostor_size=int(params.get("calibration_impostor_size", 2000)),
+            run_id=saved.run_id,
+        )
+
+    if saved.scenario.startswith(("query_efficiency", "lsq_noise")):
+        population = ImprovementPopulation(
+            **{name: params[name] for name in ImprovementPopulation.__dataclass_fields__}
+        )
+        if saved.scenario.startswith("query_efficiency"):
+            return run_query_efficiency_experiment(
+                base_config=base_config,
+                population=population,
+                trial_count=saved.trial_count,
+                lstsq_points=params["lstsq_points"],
+                pca_components=params["pca_components"],
+                algorithm1_budgets=params["algorithm1_budgets"],
+                run_id=saved.run_id,
+            )
+        return run_lsq_noise_experiment(
+            base_config=base_config,
+            population=population,
+            trial_count=saved.trial_count,
+            noise_ratios=params["noise_ratios"],
+            point_counts=params["point_counts"],
+            pca_components=params["pca_components"],
+            pca_point_counts=params["pca_point_counts"],
             run_id=saved.run_id,
         )
 

@@ -1,0 +1,4 @@
+[server]
+# Przeładowanie modułów w trakcie sesji psuje wyniki trzymane w st.session_state
+# (isinstance porównuje starą i nową klasę). Po zmianie w src/ uruchom panel ponownie.
+fileWatcherType = "none"

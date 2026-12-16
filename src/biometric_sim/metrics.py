@@ -477,8 +477,10 @@ def compute_roc_det_eer(
         eer_threshold = float(thresholds[idx])
         eer = float(0.5 * (fmr[idx] + frr[idx]))
 
+    # np.trapezoid jest dopiero w NumPy 2.0, a projekt wspiera 1.26.
     order = np.lexsort((tar, fmr))
-    auc = float(np.trapezoid(tar[order], fmr[order]))
+    x, y = fmr[order], tar[order]
+    auc = float(np.sum(np.diff(x) * (y[1:] + y[:-1])) / 2.0)
 
     return {
         "thresholds": thresholds,

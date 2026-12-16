@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import matplotlib
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
@@ -995,5 +996,152 @@ def plot_person_b_dashboard(run: Any) -> Figure:
         f"Podsumowanie Modułów 2 i 3 (Osoba B) — dane syntetyczne | d={dim}, T={t_val:.4f}, próby={run.trial_count}, seed={run.config.random_seed}",
         fontsize=13,
         fontweight="bold",
+    )
+    return figure
+
+
+def _plot_error_line(
+    ax: Axes, groups: Sequence[Mapping[str, Any]], x: Sequence[float], *, band_alpha: float, **style: Any
+) -> None:
+    """Narysuj medianę błędu i pasmo między kwartylami."""
+    # dtype=float zamienia None (nieudany atak) na NaN, czyli przerwę w linii.
+    median, q25, q75 = (
+        np.array([g[f"reconstruction_error_l2_{name}"] for g in groups], dtype=float)
+        for name in ("median", "q25", "q75")
+    )
+    ax.plot(x, median, linewidth=2, **style)
+    ax.fill_between(x, q25, q75, color=style["color"], alpha=band_alpha)
+
+
+def _point_count(group: Mapping[str, Any]) -> int:
+    """Odczytaj n z nazwy metody, np. pca_m64_n520."""
+    return int(group["method"].rsplit("_n", 1)[1])
+
+
+def plot_attack_comparison_2d(
+    center: np.ndarray,
+    radius: float,
+    start: np.ndarray,
+    boundary_clean: np.ndarray,
+    estimate_clean: np.ndarray,
+    boundary_noisy: np.ndarray,
+    estimate_noisy: np.ndarray,
+    *,
+    noise_sigma: float,
+) -> Figure:
+    """Wykres 1: Algorithm 2 w 2D bez szumu i z szumem progu."""
+    figure = Figure(figsize=(15, 6), layout="constrained")
+    panels = figure.subplots(1, 2, sharex=True, sharey=True)
+    noisy_title = f"Z szumem (σ = {noise_sigma:.3g}, σ/T = {noise_sigma / radius:.2f})"
+    variants = (
+        ("Bez szumu (σ = 0)", boundary_clean, estimate_clean),
+        (noisy_title, boundary_noisy, estimate_noisy),
+    )
+    for axes, (title, boundary, estimate) in zip(panels, variants):
+        for index, point in enumerate(boundary):
+            axes.plot(
+                [start[0], point[0]],
+                [start[1], point[1]],
+                color="0.6",
+                linewidth=1.0,
+                label="Strzał bisekcji" if index == 0 else None,
+            )
+        axes.scatter(*start, color="tab:green", marker="o", s=60, zorder=4, label="Punkt startowy c")
+        error = np.linalg.norm(estimate - center)
+        _draw_geometry_2d(
+            axes,
+            center,
+            radius,
+            None,
+            None,
+            title=f"{title}\nbłąd ||f - f̂||₂ = {error:.2e}",
+            boundary_points=boundary,
+            estimate=estimate,
+        )
+    figure.suptitle("Wykres 1. Geometria ataku 1-bitowego w 2D (dane syntetyczne)")
+    return figure
+
+
+def plot_query_efficiency(rows: Sequence[Mapping[str, Any]], *, threshold: float) -> Figure:
+    """Wykres 2: błąd rekonstrukcji a liczba zapytań do wyroczni."""
+    groups = sorted(aggregate_by_group(rows, ("method",)), key=lambda g: g["query_count_mean"])
+    figure = Figure(figsize=(10.5, 6), layout="constrained")
+    ax = figure.subplots()
+
+    for prefix, label, color, marker in (
+        ("algorithm1", "Alg. 1: uśrednianie zaakceptowanych próbek", "tab:orange", "s"),
+        ("lstsq", "LSQ: n < d+1 punktów brzegowych", "tab:blue", "o"),
+        ("pca", "PCA: bisekcja w m składowych (n = m+1)", "tab:green", "D"),
+    ):
+        series = [g for g in groups if g["method"].startswith(prefix)]
+        queries = [g["query_count_mean"] for g in series]
+        _plot_error_line(ax, series, queries, band_alpha=0.15, color=color, marker=marker, label=label)
+
+    for group in groups:
+        position = (group["query_count_mean"], group["reconstruction_error_l2_median"])
+        if group["method"] == "algorithm2":
+            ax.scatter(
+                *position,
+                color="tab:red",
+                marker="*",
+                s=220,
+                zorder=5,
+                label="Alg. 2: d+1 punktów, dokładny układ",
+            )
+        elif group["method"].startswith("pca"):
+            m = group["method"].split("_")[1][1:]
+            ax.annotate(
+                f"m={m}", position, textcoords="offset points", xytext=(6, 6), fontsize=8, color="tab:green"
+            )
+
+    ax.axhline(
+        threshold, color="black", linestyle="--", linewidth=1.2, label=f"Próg akceptacji T = {threshold:.3f}"
+    )
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlabel("Liczba zapytań do wyroczni (skala log)")
+    ax.set_ylabel("Błąd rekonstrukcji ||f - f̂||₂ (skala log)")
+    trials = len({row["trial_index"] for row in rows})
+    ax.set_title(
+        f"Wykres 2. Dokładność ataków w {rows[0]['dimension']}D, σ = 0 "
+        f"(dane syntetyczne, mediana i IQR z {trials} prób)"
+    )
+    _apply_clean_style(ax)
+    ax.legend(loc="lower left", fontsize=9)
+    return figure
+
+
+def plot_lsq_noise_race(rows: Sequence[Mapping[str, Any]], *, threshold: float) -> Figure:
+    """Wykres 4: błąd LSQ a liczba punktów brzegowych, osobna linia dla każdego σ."""
+    groups = aggregate_by_group(rows, ("noise_sigma", "method"))
+    sigmas = sorted({g["noise_sigma"] for g in groups})
+    colors = matplotlib.colormaps["viridis"](np.linspace(0.0, 0.85, len(sigmas)))
+    dimension = rows[0]["dimension"]
+    trials = len({row["trial_index"] for row in rows})
+
+    figure = Figure(figsize=(14, 5.8), layout="constrained")
+    ax_full, ax_pca = figure.subplots(1, 2, sharey=True)
+    for ax, prefix in ((ax_full, "lstsq"), (ax_pca, "pca")):
+        family = sorted((g for g in groups if g["method"].startswith(prefix)), key=_point_count)
+        for sigma, color in zip(sigmas, colors):
+            series = [g for g in family if g["noise_sigma"] == sigma]
+            points = [_point_count(g) for g in series]
+            label = f"σ/T = {sigma / threshold:.2f}"
+            _plot_error_line(ax, series, points, band_alpha=0.12, color=color, marker="o", label=label)
+        square = _point_count(family[0])
+        ax.axvline(square, color="0.5", linestyle=":", linewidth=1.2, label=f"układ kwadratowy (n = {square})")
+        ax.axhline(threshold, color="black", linestyle="--", linewidth=1.2, label=f"Próg T = {threshold:.3f}")
+        ax.set_yscale("log")
+        ax.set_xlabel("Liczba punktów brzegowych n (zapytania ≈ n · kroki bisekcji)")
+        _apply_clean_style(ax)
+        ax.legend(loc="upper right", fontsize=8.5)
+
+    m = family[0]["method"].split("_")[1][1:]
+    ax_full.set_title(f"lstsq w pełnej przestrzeni ({dimension} niewiadomych)")
+    ax_pca.set_title(f"lstsq w podprzestrzeni PCA (m = {m})")
+    ax_full.set_ylabel("Błąd rekonstrukcji ||f - f̂||₂ (skala log)")
+    figure.suptitle(
+        "Wykres 4. Nadmiarowe punkty brzegowe przeciw szumowi decyzyjnemu T + ε "
+        f"(dane syntetyczne, d = {dimension}, mediana i IQR z {trials} prób)"
     )
     return figure
