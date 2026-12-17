@@ -7,6 +7,7 @@ from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 
+from biometric_sim.attacks import BisectionPath
 from biometric_sim.visualization import plot_geometry_2d, plot_noise_comparison_2d
 
 
@@ -78,6 +79,49 @@ def test_geometry_draws_unlabelled_points_boundary_and_estimate() -> None:
     ):
         np.testing.assert_array_equal(markers[label].get_offsets(), coordinates)
         np.testing.assert_allclose(markers[label].get_facecolors()[0], to_rgba(color))
+
+
+def test_geometry_draws_recorded_bisection_paths() -> None:
+    start = np.zeros(2)
+    paths = (
+        BisectionPath(
+            start=start,
+            outside=np.array([2.0, 0.0]),
+            midpoints=np.array([[1.0, 0.0], [0.5, 0.0]]),
+            decisions=np.array([False, True]),
+        ),
+        BisectionPath(
+            start=start,
+            outside=np.array([0.0, -2.0]),
+            midpoints=np.array([[0.0, -1.0], [0.0, -1.5]]),
+            decisions=np.array([True, False]),
+        ),
+    )
+    figure = plot_geometry_2d(
+        center=np.array([0.1, 0.0]),
+        radius=1.0,
+        boundary_points=np.array([[0.75, 0.0], [0.0, -1.25]]),
+        estimate=np.array([0.2, 0.1]),
+        bisection_paths=paths,
+    )
+    axes = figure.axes[0]
+    markers = _markers(axes)
+    for label, coordinates, color in (
+        ("Punkty zewnętrzne", [path.outside for path in paths], "tab:orange"),
+        ("Bisekcja – akceptacja", [[0.5, 0.0], [0.0, -1.0]], "tab:green"),
+        ("Bisekcja – odrzucenie", [[1.0, 0.0], [0.0, -1.5]], "tab:red"),
+    ):
+        np.testing.assert_array_equal(markers[label].get_offsets(), coordinates)
+        np.testing.assert_allclose(markers[label].get_facecolors()[0], to_rgba(color))
+    directions = [line for line in axes.lines if line.get_label() != "Odcinek błędu L2"]
+    for line, path in zip(directions, paths, strict=True):
+        np.testing.assert_array_equal(line.get_xydata(), [start, path.outside])
+        assert line.get_linestyle() == "--"
+    assert markers["Punkty brzegowe"].get_zorder() > markers["Bisekcja – akceptacja"].get_zorder()
+    labels = [label.get_text() for label in axes.get_legend().get_texts()]
+    assert labels.count("Kierunki bisekcji") == 1
+    assert axes.get_aspect() == 1.0
+    assert axes.get_xlim()[1] > 2.0 and axes.get_ylim()[0] < -2.0
 
 
 def test_geometry_accepts_empty_point_sets() -> None:

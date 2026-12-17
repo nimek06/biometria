@@ -12,6 +12,7 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 from scipy.stats import gaussian_kde
 
+from biometric_sim.attacks import BisectionPath
 from biometric_sim.data import SyntheticPopulation, compute_empirical_variance_summary
 from biometric_sim.metrics import aggregate_by_group, compute_roc_det_eer, expected_noisy_rates
 from biometric_sim.numerics import _finite_array, _finite_float
@@ -57,6 +58,32 @@ def _validate_decisions(
     return np.asarray(decisions)
 
 
+def _draw_bisection_paths(axes: Axes, paths: Sequence[BisectionPath]) -> None:
+    for index, path in enumerate(paths):
+        axes.plot(
+            *np.stack((path.start, path.outside)).T,
+            color="0.45",
+            linestyle="--",
+            linewidth=1.2,
+            zorder=0.9,
+            label="Kierunki bisekcji" if index == 0 else None,
+        )
+    outside = np.stack([path.outside for path in paths])
+    axes.scatter(*outside.T, color="tab:orange", marker="D", s=50, zorder=2, label="Punkty zewnętrzne")
+
+    # Przy szumie decyzja zależy od konkretnego zapytania.
+    midpoints = np.concatenate([path.midpoints for path in paths])
+    decisions = np.concatenate([path.decisions for path in paths])
+    for mask, color, label in (
+        (decisions, "tab:green", "Bisekcja – akceptacja"),
+        (~decisions, "tab:red", "Bisekcja – odrzucenie"),
+    ):
+        if mask.any():
+            axes.scatter(
+                *midpoints[mask].T, color=color, marker="o", s=12, linewidths=0, zorder=2, label=label
+            )
+
+
 def _draw_geometry_2d(
     axes: Axes,
     center: np.ndarray,
@@ -67,6 +94,7 @@ def _draw_geometry_2d(
     title: str,
     boundary_points: np.ndarray | None = None,
     estimate: np.ndarray | None = None,
+    bisection_paths: Sequence[BisectionPath] = (),
 ) -> None:
     # Rysujemy obwód okręgu o nominalnym promieniu T, bez wypełnienia.
     axes.add_patch(
@@ -89,14 +117,22 @@ def _draw_geometry_2d(
                 if selected.size:
                     axes.scatter(*selected.T, color=color, marker=marker, label=label)
 
-    # Dodatkowe punkty brzegowe są opcjonalne; rysujemy otrzymane współrzędne.
+    if bisection_paths:
+        _draw_bisection_paths(axes, bisection_paths)
+
+    # Kwadraty powinny być widoczne nad ostatnimi krokami bisekcji.
     if boundary_points is not None and boundary_points.size:
-        axes.scatter(*boundary_points.T, color="tab:blue", marker="s", label="Punkty brzegowe")
+        axes.scatter(*boundary_points.T, color="tab:blue", marker="s", zorder=3, label="Punkty brzegowe")
     # Wyższy zorder umieszcza znacznik rzeczywistego środka nad pozostałymi punktami.
     axes.scatter(*center, color="black", marker="+", s=90, zorder=4, label="Rzeczywisty środek")
     # Estymata jest dostarczana z zewnątrz; moduł jej nie wyznacza.
     if estimate is not None:
-        axes.scatter(*estimate, color="tab:orange", marker="D", zorder=3, label="Estymata środka")
+        if bisection_paths:
+            axes.scatter(
+                *estimate, color="tab:purple", marker="^", s=80, zorder=3, label="Estymata środka"
+            )
+        else:
+            axes.scatter(*estimate, color="tab:orange", marker="D", zorder=3, label="Estymata środka")
         axes.plot(
             [center[0], estimate[0]],
             [center[1], estimate[1]],
@@ -121,12 +157,15 @@ def plot_geometry_2d(
     decisions: np.ndarray | None = None,
     boundary_points: np.ndarray | None = None,
     estimate: np.ndarray | None = None,
+    *,
+    bisection_paths: Sequence[BisectionPath] = (),
 ) -> Figure:
     """Zwróć wykres okręgu oraz dostarczonych punktów i estymaty.
 
     Środek i estymata mają kształt (2,), a zbiory punktów mają kształt (n, 2).
     Gdy podano decyzje, każda wartość logiczna odpowiada jednemu wierszowi points.
     Punkty podane bez decyzji są rysowane na szaro.
+    Opcjonalne bisection_paths zawierają przebieg bisekcji zapisany przez algorytm.
     """
     # Walidujemy argumenty przed utworzeniem figury.
     center, radius = _validate_circle(center, radius)
@@ -138,6 +177,11 @@ def plot_geometry_2d(
         boundary_points = _validate_points(boundary_points, "boundary_points")
     if estimate is not None:
         estimate = _validate_point(estimate, "estimate")
+    for path in bisection_paths:
+        _validate_point(path.start, "bisection_paths.start")
+        _validate_point(path.outside, "bisection_paths.outside")
+        _validate_points(path.midpoints, "bisection_paths.midpoints")
+        _validate_decisions(path.decisions, path.midpoints, "bisection_paths.decisions")
 
     # Szersza figura mieści legendę z prawej strony. Constrained layout
     # automatycznie rozdziela miejsce między wykres, podpisy i legendę.
@@ -152,6 +196,7 @@ def plot_geometry_2d(
         title="Geometria 2D",
         boundary_points=boundary_points,
         estimate=estimate,
+        bisection_paths=bisection_paths,
     )
     axes.margins(0.08)
     # Zwracamy figurę; wywołujący decyduje o zapisie lub wyświetleniu.

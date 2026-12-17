@@ -9,6 +9,7 @@ from biometric_sim.panel import (
     baseline,
     defense,
     geometry_2d,
+    geometry_3d,
     improvements,
     population,
     saved,
@@ -37,7 +38,8 @@ def main() -> None:
             "4. Obrona szumem",
             "5. Zapisane wyniki",
             "6. Geometria 2D",
-            "7. PCA i LSQ",
+            "7. Geometria 3D",
+            "8. PCA i LSQ",
         ]
     )
     with tabs[0]:
@@ -53,6 +55,8 @@ def main() -> None:
     with tabs[5]:
         geometry_2d.render()
     with tabs[6]:
+        geometry_3d.render()
+    with tabs[7]:
         improvements.render(settings, preview)
 
 

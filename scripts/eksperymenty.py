@@ -19,6 +19,7 @@ def run_experiment(radius: float, noise_sigma: float, max_tries: int = 10000) ->
         decisions=result.decisions,
         boundary_points=result.boundary_points,
         estimate=result.estimate,
+        bisection_paths=result.bisection_paths,
     )
 
     reports_dir = Path(__file__).resolve().parents[1] / "reports"

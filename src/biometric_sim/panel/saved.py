@@ -26,7 +26,7 @@ def render() -> None:
     run_dirs = _saved_run_dirs(Path("reports"))
     if not run_dirs:
         st.info(
-            "Katalog reports/ nie zawiera wyników. Uruchom eksperyment w zakładce 3, 4 lub 7 "
+            "Katalog reports/ nie zawiera wyników. Uruchom eksperyment w zakładce 3, 4 lub 8 "
             "z zaznaczonym zapisem."
         )
         return

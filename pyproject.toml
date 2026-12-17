@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-ui = ["streamlit>=1.52"]
+ui = ["altair>=5.0", "plotly>=6.0", "streamlit>=1.52"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

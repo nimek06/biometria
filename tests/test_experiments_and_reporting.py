@@ -5,15 +5,19 @@ from pathlib import Path
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 import numpy as np
+import pytest
 
+from biometric_sim.attacks import algorithm2
 from biometric_sim.config import ExperimentConfig
 from biometric_sim.experiments import (
     RESULTS_CSV_COLUMNS,
     DefenseExperimentConfig,
+    GeometrySearchMiss,
     load_experiment_run,
     reproduce_experiment,
     run_baseline_comparison_experiment,
     run_geometry_2d_experiment,
+    run_geometry_3d_experiment,
     run_noise_defense_experiment,
     save_experiment_run,
 )
@@ -43,7 +47,9 @@ def test_geometry_2d_reports_only_probes_up_to_first_acceptance(monkeypatch) -> 
         return decision
 
     monkeypatch.setattr(BiometricOracle, "verify", record_decision)
-    result = run_geometry_2d_experiment(0.5, 0.05, bisection_steps=25, seed=42)
+    radius = 0.5
+    steps = 25
+    result = run_geometry_2d_experiment(radius, 0.05, bisection_steps=steps, seed=42)
 
     search_tries = len(result.points)
     probes, decisions = zip(*checked[:search_tries])
@@ -51,7 +57,74 @@ def test_geometry_2d_reports_only_probes_up_to_first_acceptance(monkeypatch) -> 
     np.testing.assert_array_equal(result.decisions, decisions)
     assert not result.decisions[:-1].any()
     assert result.decisions[-1]
-    assert len(checked) == result.query_count == search_tries + 3 * 25
+    assert len(checked) == result.query_count == search_tries + 3 * steps
+
+    # Odtwórz kolejne przedziały z faktycznych odpowiedzi wyroczni z szumem.
+    assert len(result.bisection_paths) == 3
+    for index, path in enumerate(result.bisection_paths):
+        offset = search_tries + index * steps
+        midpoints, decisions = zip(*checked[offset : offset + steps])
+        np.testing.assert_array_equal(path.midpoints, midpoints)
+        np.testing.assert_array_equal(path.decisions, decisions)
+        assert path.decisions.dtype == np.bool_
+        np.testing.assert_array_equal(path.start, result.points[-1])
+        np.testing.assert_allclose(np.linalg.norm(path.outside - path.start), 2 * radius)
+
+        inside, outside = path.start, path.outside
+        for midpoint, accepted in zip(midpoints, decisions):
+            np.testing.assert_array_equal(midpoint, (inside + outside) / 2)
+            if accepted:
+                inside = midpoint
+            else:
+                outside = midpoint
+        np.testing.assert_array_equal(result.boundary_points[index], (inside + outside) / 2)
+
+
+def test_recording_bisection_paths_preserves_results_and_random_streams() -> None:
+    config = ExperimentConfig(dimension=2, threshold=1.0, noise_sigma=0.05, bisection_steps=8)
+    probes = np.array([[2.0, 0.0], [0.2, 0.1]])
+
+    def run(trace):
+        oracle_rng = np.random.default_rng(42)
+        attack_rng = np.random.default_rng(17)
+        oracle = BiometricOracle(np.zeros(2), config, rng=oracle_rng)
+        estimate, boundary = algorithm2(
+            oracle, config, probes, rng=attack_rng, return_boundary=True, trace=trace
+        )
+        return estimate, boundary, oracle.query_count, (oracle_rng.random(), attack_rng.random())
+
+    trace = []
+    expected_center, expected_boundary, expected_count, expected_next = run(None)
+    center, boundary, query_count, next_values = run(trace)
+    assert len(trace) == 3
+    np.testing.assert_array_equal(center, expected_center)
+    np.testing.assert_array_equal(boundary, expected_boundary)
+    assert query_count == expected_count
+    assert next_values == expected_next
+
+
+def test_geometry_3d_reconstructs_sphere_from_four_boundary_points() -> None:
+    radius = 1.0
+    result = run_geometry_3d_experiment(radius, 0.0, seed=42)
+
+    assert result.center.shape == result.estimate.shape == (3,)
+    assert result.boundary_points.shape == (4, 3)
+    distances = np.linalg.norm(result.points - result.center, axis=1)
+    np.testing.assert_array_equal(result.decisions, distances <= radius)
+    assert result.decisions[-1] and not result.decisions[:-1].any()
+    assert result.query_count == len(result.points) + 4 * 25
+    boundary_radii = np.linalg.norm(result.boundary_points - result.center, axis=1)
+    np.testing.assert_allclose(boundary_radii, radius, atol=1e-7)
+    assert result.error < 1e-5
+
+
+def test_geometry_3d_miss_preserves_center_and_rejected_probes() -> None:
+    result = run_geometry_3d_experiment(1.0, 0.0, seed=42)
+    with pytest.raises(GeometrySearchMiss) as miss:
+        run_geometry_3d_experiment(1.0, 0.0, seed=42, max_tries=3)
+
+    np.testing.assert_array_equal(miss.value.center, result.center)
+    np.testing.assert_array_equal(miss.value.points, result.points[:3])
 
 
 def _small_defense_spec() -> DefenseExperimentConfig:

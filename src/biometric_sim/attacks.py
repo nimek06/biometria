@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 from sklearn.decomposition import PCA
 
@@ -182,25 +184,47 @@ def find_start_point(oracle: BiometricOracle, breaking_set: np.ndarray) -> np.nd
     raise NoAcceptedPointError("No accepted point in breaking_set")
 
 
+@dataclass(frozen=True)
+class BisectionPath:
+    """Początkowy odcinek i kolejne pytania do wyroczni na jednym kierunku."""
+
+    start: np.ndarray
+    outside: np.ndarray
+    midpoints: np.ndarray
+    decisions: np.ndarray
+
+
 def collect_boundary_points(
     oracle: BiometricOracle,
     config: ExperimentConfig,
     start: np.ndarray,
     directions: np.ndarray,
+    *,
+    trace: list[BisectionPath] | None = None,
 ) -> np.ndarray:
-    """Znajdź bisekcją jeden punkt brzegowy na każdym kierunku."""
-    # Punkt odległy o 2T od start leży poza kulą, bo ||f - start|| <= T.
+    """Wyznacz punkty brzegowe i opcjonalnie zapisz przebieg każdej bisekcji."""
+    # Każdy odcinek zaczyna się w zaakceptowanym punkcie i ma długość 2T.
     far_points = hypersphere_points(start, 2.0 * config.threshold, directions)
     points = np.empty_like(far_points)
     for index, outside in enumerate(far_points):
         inside = start.copy()
-        for _ in range(config.bisection_steps):
+        if trace is not None:
+            midpoints = np.empty((config.bisection_steps, start.size), dtype=np.float64)
+            decisions = np.empty(config.bisection_steps, dtype=np.bool_)
+        for step in range(config.bisection_steps):
             q = (inside + outside) / 2.0
-            if oracle.verify(q):
+            accepted = oracle.verify(q)
+            if trace is not None:
+                midpoints[step] = q
+                decisions[step] = accepted
+            if accepted:
                 inside = q
             else:
                 outside = q
         points[index] = (inside + outside) / 2.0
+        if trace is not None:
+            # Po bisekcji początkowy koniec odcinka wciąż jest w far_points.
+            trace.append(BisectionPath(start.copy(), far_points[index].copy(), midpoints, decisions))
     return points
 
 
@@ -211,11 +235,12 @@ def algorithm2(
     *,
     rng: np.random.Generator,
     return_boundary: bool = False,
+    trace: list[BisectionPath] | None = None,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
-    """Algorithm 2: d+1 punktów brzegowych i układ d równań liniowych."""
+    """Wyznacz środek z d+1 punktów brzegowych. Do trace dopisz przebieg bisekcji."""
     c = find_start_point(oracle, breaking_set)
     directions = rng.normal(size=(config.dimension + 1, config.dimension))
-    points = collect_boundary_points(oracle, config, c, directions)
+    points = collect_boundary_points(oracle, config, c, directions, trace=trace)
 
     # Po odjęciu równania sfery dla points[0] skracają się ||f||² i T².
     offsets = points[1:] - points[0]

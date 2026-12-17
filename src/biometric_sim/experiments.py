@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 
 from biometric_sim.attacks import (
+    BisectionPath,
     NoAcceptedPointError,
     algorithm1,
     algorithm1_local_search,
@@ -256,17 +257,34 @@ class ExperimentRun:
 
 
 @dataclass(frozen=True)
-class Geometry2DResult:
+class GeometryResult:
+    """Próby do pierwszej akceptacji i wynik rekonstrukcji w 2D lub 3D."""
+
     center: np.ndarray
     points: np.ndarray
     decisions: np.ndarray
     boundary_points: np.ndarray
     estimate: np.ndarray
     query_count: int
+    bisection_paths: tuple[BisectionPath, ...] = ()
 
     @property
     def error(self) -> float:
         return reconstruction_error_l2(self.center, self.estimate)
+
+
+# Zachowaj dotychczasową nazwę dla kodu korzystającego z eksperymentu 2D.
+Geometry2DResult = GeometryResult
+
+
+class GeometrySearchMiss(RuntimeError):
+    """Zachowaj środek i sprawdzone punkty do wizualizacji po wyczerpaniu prób."""
+
+    def __init__(self, center: np.ndarray, points: np.ndarray) -> None:
+        target = "koło" if center.size == 2 else "kulę"
+        super().__init__(f"Nie udało się trafić w {target} w {len(points)} próbach.")
+        self.center = center
+        self.points = points
 
 
 def run_geometry_2d_experiment(
@@ -277,37 +295,68 @@ def run_geometry_2d_experiment(
     seed: int | None = None,
     max_tries: int = 10_000,
 ) -> Geometry2DResult:
-    """Odtwórz geometrię modelu 2D i zwróć przebieg szukania punktu startowego."""
+    """Zwróć próby do pierwszej akceptacji i przebieg trzech bisekcji w 2D."""
+    return _run_geometry_experiment(
+        2, radius, noise_sigma, bisection_steps=bisection_steps, seed=seed, max_tries=max_tries
+    )
+
+
+def run_geometry_3d_experiment(
+    radius: float,
+    noise_sigma: float,
+    *,
+    bisection_steps: int = 25,
+    seed: int | None = None,
+    max_tries: int = 10_000,
+) -> GeometryResult:
+    """Wyznacz cztery punkty brzegowe i oszacuj środek kuli w 3D."""
+    return _run_geometry_experiment(
+        3, radius, noise_sigma, bisection_steps=bisection_steps, seed=seed, max_tries=max_tries
+    )
+
+
+def _run_geometry_experiment(
+    dimension: int,
+    radius: float,
+    noise_sigma: float,
+    *,
+    bisection_steps: int,
+    seed: int | None,
+    max_tries: int,
+) -> GeometryResult:
     config = ExperimentConfig(
-        dimension=2,
+        dimension=dimension,
         threshold=radius,
         noise_sigma=noise_sigma,
         bisection_steps=bisection_steps,
     )
     rng = np.random.default_rng(seed)
     (oracle_rng,) = rng.spawn(1)
-    center = rng.uniform(-2.0, 2.0, size=2)
-    candidates = rng.uniform(-3.0, 3.0, size=(max(0, max_tries), 2))
+    center = rng.uniform(-2.0, 2.0, size=dimension)
+    candidates = rng.uniform(-3.0, 3.0, size=(max(0, max_tries), dimension))
     oracle = BiometricOracle(center, config, rng=oracle_rng)
+    paths: list[BisectionPath] = []
 
     try:
         estimate, boundary_points = algorithm2(
-            oracle, config, candidates, rng=rng, return_boundary=True
+            oracle, config, candidates, rng=rng, return_boundary=True,
+            trace=paths if dimension == 2 else None,
         )
     except NoAcceptedPointError as error:
-        raise RuntimeError(f"Nie udało się trafić w koło w {max_tries} próbach.") from error
+        raise GeometrySearchMiss(center, candidates) from error
 
     # Algorithm 2 sprawdza kandydatów do pierwszego trafienia, a potem wykonuje bisekcję.
     search_tries = oracle.query_count - len(boundary_points) * config.bisection_steps
     decisions = np.zeros(search_tries, dtype=np.bool_)
     decisions[-1] = True
-    return Geometry2DResult(
+    return GeometryResult(
         center=center,
         points=candidates[:search_tries].copy(),
         decisions=decisions,
         boundary_points=boundary_points,
         estimate=estimate,
         query_count=oracle.query_count,
+        bisection_paths=tuple(paths),
     )
 
 

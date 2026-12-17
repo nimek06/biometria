@@ -1,4 +1,4 @@
-"""Zakładka 7: usprawnienia ataku, czyli PCA i LSQ."""
+"""Zakładka 8: usprawnienia ataku, czyli PCA i LSQ."""
 
 from __future__ import annotations
 
