@@ -13,9 +13,11 @@ from biometric_sim.experiments import (
     load_experiment_run,
     reproduce_experiment,
     run_baseline_comparison_experiment,
+    run_geometry_2d_experiment,
     run_noise_defense_experiment,
     save_experiment_run,
 )
+from biometric_sim.oracle import BiometricOracle
 from biometric_sim.reporting import (
     build_html_report,
     export_charts,
@@ -29,6 +31,27 @@ from biometric_sim.visualization import (
     plot_population_anisotropy,
     plot_roc_det_curves,
 )
+
+
+def test_geometry_2d_reports_only_probes_up_to_first_acceptance(monkeypatch) -> None:
+    checked = []
+    verify = BiometricOracle.verify
+
+    def record_decision(oracle, candidate):
+        decision = verify(oracle, candidate)
+        checked.append((candidate.copy(), decision))
+        return decision
+
+    monkeypatch.setattr(BiometricOracle, "verify", record_decision)
+    result = run_geometry_2d_experiment(0.5, 0.05, bisection_steps=25, seed=42)
+
+    search_tries = len(result.points)
+    probes, decisions = zip(*checked[:search_tries])
+    np.testing.assert_array_equal(result.points, probes)
+    np.testing.assert_array_equal(result.decisions, decisions)
+    assert not result.decisions[:-1].any()
+    assert result.decisions[-1]
+    assert len(checked) == result.query_count == search_tries + 3 * 25
 
 
 def _small_defense_spec() -> DefenseExperimentConfig:

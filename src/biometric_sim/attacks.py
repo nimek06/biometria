@@ -14,6 +14,10 @@ from biometric_sim.numerics import (
 from biometric_sim.oracle import BiometricOracle
 
 
+class NoAcceptedPointError(ValueError):
+    """The oracle rejected every candidate for the starting point."""
+
+
 def _validate_probe_matrix(probes: np.ndarray, dimension: int, name: str) -> np.ndarray:
     matrix = _finite_array(probes, name)
     if matrix.ndim != 2 or matrix.shape[1] != dimension:
@@ -175,7 +179,7 @@ def find_start_point(oracle: BiometricOracle, breaking_set: np.ndarray) -> np.nd
     for candidate in breaking_set:
         if oracle.verify(candidate):
             return candidate.copy()
-    raise ValueError("No accepted point in breaking_set")
+    raise NoAcceptedPointError("No accepted point in breaking_set")
 
 
 def collect_boundary_points(

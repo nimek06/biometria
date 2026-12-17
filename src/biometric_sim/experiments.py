@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 
 from biometric_sim.attacks import (
+    NoAcceptedPointError,
     algorithm1,
     algorithm1_local_search,
     algorithm2,
@@ -47,6 +48,7 @@ from biometric_sim.metrics import (
     compute_reconstruction_metrics,
     compute_verification_metrics,
     expected_noisy_rates,
+    reconstruction_error_l2,
 )
 from biometric_sim.oracle import BiometricOracle
 
@@ -251,6 +253,62 @@ class ExperimentRun:
     def summary_by_noise_and_method(self) -> list[dict[str, Any]]:
         """Return pooled summaries grouped by (noise_index, noise_sigma, method)."""
         return aggregate_by_group(self.rows, ("noise_index", "noise_sigma", "method"))
+
+
+@dataclass(frozen=True)
+class Geometry2DResult:
+    center: np.ndarray
+    points: np.ndarray
+    decisions: np.ndarray
+    boundary_points: np.ndarray
+    estimate: np.ndarray
+    query_count: int
+
+    @property
+    def error(self) -> float:
+        return reconstruction_error_l2(self.center, self.estimate)
+
+
+def run_geometry_2d_experiment(
+    radius: float,
+    noise_sigma: float,
+    *,
+    bisection_steps: int = 25,
+    seed: int | None = None,
+    max_tries: int = 10_000,
+) -> Geometry2DResult:
+    """Odtwórz geometrię modelu 2D i zwróć przebieg szukania punktu startowego."""
+    config = ExperimentConfig(
+        dimension=2,
+        threshold=radius,
+        noise_sigma=noise_sigma,
+        bisection_steps=bisection_steps,
+    )
+    rng = np.random.default_rng(seed)
+    (oracle_rng,) = rng.spawn(1)
+    center = rng.uniform(-2.0, 2.0, size=2)
+    candidates = rng.uniform(-3.0, 3.0, size=(max(0, max_tries), 2))
+    oracle = BiometricOracle(center, config, rng=oracle_rng)
+
+    try:
+        estimate, boundary_points = algorithm2(
+            oracle, config, candidates, rng=rng, return_boundary=True
+        )
+    except NoAcceptedPointError as error:
+        raise RuntimeError(f"Nie udało się trafić w koło w {max_tries} próbach.") from error
+
+    # Algorithm 2 sprawdza kandydatów do pierwszego trafienia, a potem wykonuje bisekcję.
+    search_tries = oracle.query_count - len(boundary_points) * config.bisection_steps
+    decisions = np.zeros(search_tries, dtype=np.bool_)
+    decisions[-1] = True
+    return Geometry2DResult(
+        center=center,
+        points=candidates[:search_tries].copy(),
+        decisions=decisions,
+        boundary_points=boundary_points,
+        estimate=estimate,
+        query_count=oracle.query_count,
+    )
 
 
 def _empty_row(
